@@ -1,9 +1,9 @@
-name: Dublaj eklentili APK (fork senkron + release)
+name: Fork senkron + dublaj eklentili release
 
-# ysosrs123/NuvioTV-Fork'un YENİ BİR SÜRÜMÜ yayınlanınca (ya da elle verilen ref için):
-# o sürümün kodunu al, dublaj eklentisini (dub-addon/) üstüne uygula, imzalı APK derle,
-# bu depoda (Claaude999/nuvio) GitHub Release olarak yayınla.
-# Uygulamadaki "Güncelleme" ekranı bu release'e bakar.
+# zoga2o3-ops/Nuvio-One YENİ BİR SÜRÜM yayınlayınca: o sürümün kodunu al, dub-addon/ eklentisini
+# (overlay + append + kancalar: dublaj arama + senkron; bkz. dub-addon/README.md) üstüne uygula, imzalı APK derle ve BU depoda GitHub Release olarak yayınla.
+# Uygulamadaki güncelleyici bu deponun release'ine bakar (-PlivetvUpdateRepo).
+# Çakışma olursa yeni sürüm yayınlanmaz, eskisi çalışmaya devam eder ve issue açılır.
 
 on:
   schedule:
@@ -14,8 +14,8 @@ on:
         description: "Değişiklik olmasa da yeniden derle"
         type: boolean
         default: false
-      ref:
-        description: "Fork'ta derlenecek dal/etiket (boş = en yüksek nuvio-fork-version-code'lu release; ör. main)"
+      fork_ref:
+        description: "Boş bırak = fork'un son release'i. Doldurursan o etiket/dal kullanılır"
         type: string
         default: ""
 
@@ -24,11 +24,11 @@ permissions:
   issues: write
 
 concurrency:
-  group: dub-sync-release
+  group: fork-sync-release
   cancel-in-progress: false
 
 env:
-  UPSTREAM_REPO: ysosrs123/NuvioTV-Fork
+  FORK_REPO: zoga2o3-ops/Nuvio-One
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -36,20 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Bu depo (eklenti dosyaları)
+      - name: Bu depo (dub-addon dosyaları)
         uses: actions/checkout@v4
         with:
-          path: fork
+          path: addon
 
       - name: Depo hareketsiz kalmasın (GitHub 60 gün kuralı)
         if: github.event_name == 'schedule'
-        working-directory: fork
+        working-directory: addon
         run: |
           last="$(gh api "repos/${GITHUB_REPOSITORY}/branches/keepalive" --jq '.commit.commit.committer.date' 2>/dev/null || true)"
-          case "$last" in
-            [0-9][0-9][0-9][0-9]-[0-9][0-9]-*) ;;
-            *) last="" ;;
-          esac
+          case "$last" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-*) ;; *) last="" ;; esac
           if [ -z "$last" ] || [ $(( ( $(date +%s) - $(date -d "$last" +%s) ) / 86400 )) -ge 30 ]; then
             export GIT_AUTHOR_NAME="github-actions[bot]" GIT_COMMITTER_NAME="github-actions[bot]"
             export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
@@ -58,232 +55,191 @@ jobs:
             git push -q -f origin "${commit}:refs/heads/keepalive" || echo "::warning::keepalive dalı gönderilemedi"
           fi
 
-      - name: Fork'ta derlenecek sürüm (ref)
-        id: upstream
+      - name: Fork'un kullanılacak sürümü
+        id: fork
         env:
-          REF_INPUT: ${{ inputs.ref }}
+          FORK_REF_INPUT: ${{ inputs.fork_ref }}
         run: |
-          ref="${REF_INPUT}"
-          if [ -z "$ref" ]; then
-            # Fork'un EN SON YAYINLANAN (draft olmayan) release'i
-            ref="$(gh api "repos/${UPSTREAM_REPO}/releases?per_page=30" --jq '
-              [.[] | select(.draft == false)] | sort_by(.published_at) | last | .tag_name')"
+          if [ -n "${FORK_REF_INPUT}" ]; then
+            ref="${FORK_REF_INPUT}"
+          else
+            ref="$(gh api "repos/${FORK_REPO}/releases?per_page=10" \
+                     --jq '[.[] | select(.draft == false)][0].tag_name')"
           fi
-          [ -n "$ref" ] && [ "$ref" != "null" ] || { echo "::error::Fork için ref/release bulunamadı"; exit 1; }
+          [ -n "$ref" ] && [ "$ref" != "null" ] || { echo "::error::Fork'ta release bulunamadı"; exit 1; }
+          echo "Fork sürümü: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          # Sürüm adında kullanılacak hâli (baştaki v atılır, / gibi karakterler - olur)
+          tag="$(printf '%s' "$ref" | sed -E 's/^v//; s#[^A-Za-z0-9._-]#-#g')"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-          body="$(gh api "repos/${UPSTREAM_REPO}/releases/tags/${ref}" --jq '.body // ""' 2>/dev/null || true)"
-          code="$(printf '%s' "$body" | sed -n 's/.*nuvio-fork-version-code: \([0-9][0-9]*\).*/\1/p' | head -1)"
-          official="$(printf '%s' "$body" | grep -oiE 'official NuvioTV v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' | head -1 \
-                  | sed -E 's/^official NuvioTV v?//I; s/[.]+$//' || true)"
-
-          # Sürüm adı = fork etiketi (1.2.0-arc.4 -> 1.2.0-arc.4.dub.N)
-          # Etiket sürüm gibi değilse (ör. ref=main) build.gradle.kts'ten okunur.
-          name=""
-          if [[ "${ref#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            name="${ref#v}"
-          fi
-          echo "Derlenecek ref: $ref | sürüm adı: ${name:-gradle'dan} | resmi taban: ${official:-?} | fork kodu: ${code:-gradle'dan}"
-          {
-            echo "tag=$ref"
-            echo "name=$name"
-            echo "code=$code"
-            echo "official=$official"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Fork kaynağı (o ref, tam geçmiş)
+      - name: Fork kodu (o sürüm, tam geçmiş, 3-way birleştirme için)
         uses: actions/checkout@v4
         with:
-          repository: ${{ env.UPSTREAM_REPO }}
-          ref: ${{ steps.upstream.outputs.tag }}
+          repository: ${{ env.FORK_REPO }}
+          ref: ${{ steps.fork.outputs.ref }}
           fetch-depth: 0
-          path: nuvio
+          path: src
 
       - name: Değişiklik var mı?
         id: check
-        env:
-          FORCE: ${{ inputs.force }}
         run: |
-          up_sha="$(git -C nuvio rev-parse HEAD)"
-          addon_hash="$(git -C fork ls-tree -r HEAD dub-addon | sha1sum | cut -c1-12)"
-          key="${up_sha:0:12}-${addon_hash}"
+          fork_sha="$(git -C src rev-parse HEAD)"
+          addon_hash="$(git -C addon ls-tree -r HEAD dub-addon | sha1sum | cut -c1-12)"
+          key="${fork_sha:0:12}-${addon_hash}"
           echo "key=${key}" >> "$GITHUB_OUTPUT"
-          echo "up_sha=${up_sha}" >> "$GITHUB_OUTPUT"
-
-          bodies="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" --jq '.[].body' 2>/dev/null || true)"
-          if grep -q "dub-build-key: ${key}" <<<"${bodies}" && [ "${FORCE}" != "true" ]; then
+          echo "fork_sha=${fork_sha}" >> "$GITHUB_OUTPUT"
+          bodies="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" --jq '.[].body')"
+          if grep -q "dub-build-key: ${key}" <<<"${bodies}" && [ "${{ inputs.force }}" != "true" ]; then
             echo "Yeni bir şey yok (${key}), atlanıyor."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Sürüm sayacını hesapla
+      - name: Eklenti sürüm sayacı
         if: steps.check.outputs.skip == 'false'
         id: rev
-        env:
-          UP_NAME: ${{ steps.upstream.outputs.name }}
         run: |
-          # Önce fork etiketi (apply.sh ile aynı değer); yoksa build.gradle.kts'ten
-          # (düz sabit ya da `?: "1.1.0"` yedekli biçim)
-          ver="$UP_NAME"
-          [ -n "$ver" ] || ver="$(grep -E '^[[:space:]]*versionName = ' nuvio/app/build.gradle.kts | head -1 | grep -oE '"[^"]+"' | tail -1 | tr -d '"')"
-          ver="${ver#v}"
-          [ -n "$ver" ] || { echo "::error::versionName okunamadı"; exit 1; }
-          existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null \
-                      | grep -cE "^v$(printf '%s' "$ver" | sed 's/[.]/\\./g')[.-]dub\.[0-9]+$" || true)"
+          t="$(printf '%s' "${{ steps.fork.outputs.tag }}" | sed 's/[.]/\\./g')"
+          existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' \
+                      | grep -cE "^v${t}\.dub\.[0-9]+$" || true)"
           echo "rev=$((existing + 1))" >> "$GITHUB_OUTPUT"
-          echo "upstream_version=${ver}" >> "$GITHUB_OUTPUT"
 
       - name: Eklentiyi uygula
         if: steps.check.outputs.skip == 'false'
         id: apply
         env:
-          DUB_RELEASE_OWNER: ${{ github.repository_owner }}
-          DUB_RELEASE_REPO: ${{ github.event.repository.name }}
+          DUB_FORK_MODE: "1"
+          DUB_FORK_TAG: ${{ steps.fork.outputs.tag }}
           DUB_REV: ${{ steps.rev.outputs.rev }}
-          UPSTREAM_VERSION_NAME: ${{ steps.upstream.outputs.name }}
-          UPSTREAM_VERSION_CODE: ${{ steps.upstream.outputs.code }}
         run: |
           set -o pipefail
-          bash fork/dub-addon/apply.sh nuvio | tee apply.log
+          bash addon/dub-addon/apply.sh src | tee apply.log
           echo "version_name=$(sed -n 's/^VERSION_NAME=//p' apply.log)" >> "$GITHUB_OUTPUT"
-          echo "version_code=$(sed -n 's/^VERSION_CODE=//p' apply.log)" >> "$GITHUB_OUTPUT"
+          echo "build_number=$(sed -n 's/^BUILD_NUMBER=//p' apply.log)" >> "$GITHUB_OUTPUT"
 
       - name: Çakışma olursa issue aç
         if: failure() && steps.apply.outcome == 'failure'
         env:
           GH_REPO: ${{ github.repository }}
         run: |
-          title="Dublaj eklentisi güncel fork ile birleşemedi"
-          body="Fork \`${{ steps.upstream.outputs.tag }}\` üstüne yamalar uygulanamadı. Yeni APK **yayınlanmadı**, eski sürüm çalışmaya devam eder.
+          title="Dublaj eklentisi güncel Nuvio-One ile birleşemedi"
+          body="Fork sürümü ${{ steps.fork.outputs.ref }} üstüne dublaj kancaları uygulanamadı. Yeni APK yayınlanmadı, eski sürüm çalışmaya devam eder.
 
-          Çözüm: \`dub-addon/README.md\` → \"Çakışma olursa\" bölümü.
+          Çözüm: dub-addon/README.md -> Çakışma olursa bölümü. Çalıştırma günlüğünde hangi kancanın yerleşmediği yazar.
 
           Çalıştırma: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           open_issue="$(gh issue list --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')"
-          if [ -z "${open_issue}" ]; then
-            gh issue create --title "${title}" --body "${body}"
-          fi
+          [ -n "${open_issue}" ] || gh issue create --title "${title}" --body "${body}"
 
       - uses: actions/setup-java@v4
         if: steps.check.outputs.skip == 'false'
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          cache-dependency-path: src/**/*.gradle*
 
-      - uses: gradle/actions/setup-gradle@v4
-        if: steps.check.outputs.skip == 'false'
-
-      # Anahtarlar Nuvio-One-Dub ile aynı mantıkla: secret yoksa resmi Nuvio sunucusu kullanılır
-      # (anon anahtar her APK'da gömülü, herkese açık bir anahtardır; gizli değildir).
-      # Eski isimler (SUPABASE_URL / SUPABASE_ANON_KEY) de hâlâ kabul edilir.
-      #
-      # Upstream release derlemesi şu 8 anahtarı ZORUNLU tutuyor; secret tanımlı değilse
-      # "placeholder" yazılır (derleme geçer, ilgili entegrasyon çalışmaz):
-      #   TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, PREMIUMIZE_CLIENT_ID, LASTFM_API_KEY,
-      #   LASTFM_SECRET, DEBUG_REPORT_DISCORD_WEBHOOK, GOOGLE_DRIVE_CLIENT_ID,
-      #   GOOGLE_DRIVE_CLIENT_SECRET
-      # Gerçek değer için aynı isimde repository secret ekleyin; otomatik kullanılır.
       - name: Uygulama anahtarları (local.properties)
         if: steps.check.outputs.skip == 'false'
-        working-directory: nuvio
+        working-directory: src
         env:
-          NUVIO_BACKEND_URL: ${{ secrets.NUVIO_BACKEND_URL || secrets.SUPABASE_URL }}
-          NUVIO_BACKEND_KEY: ${{ secrets.NUVIO_BACKEND_KEY || secrets.SUPABASE_ANON_KEY }}
-          AVATAR_PUBLIC_BASE_URL: ${{ secrets.AVATAR_PUBLIC_BASE_URL }}
+          NUVIO_BACKEND_URL: ${{ secrets.NUVIO_BACKEND_URL }}
+          NUVIO_BACKEND_KEY: ${{ secrets.NUVIO_BACKEND_KEY }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
-          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
           TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
-          PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-          DEBUG_REPORT_DISCORD_WEBHOOK: ${{ secrets.DEBUG_REPORT_DISCORD_WEBHOOK }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_APP_NAME: ${{ secrets.SIMKL_APP_NAME }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+          PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
+          IMDB_RATINGS_API_BASE_URL: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
+          IMDB_TAPFRAME_API_BASE_URL: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
+          INTRODB_API_URL: ${{ secrets.INTRODB_API_URL }}
         run: |
-          : > local.properties
+          : > keys.properties
+          # QR ile giriş için backend şart. Secret yoksa resmi Nuvio sunucusu kullanılır
+          # (anon anahtar her APK'da gömülü olan herkese açık anahtardır, gizli değildir).
           NUVIO_BACKEND_URL="${NUVIO_BACKEND_URL:-https://api.nuvio.tv}"
           NUVIO_BACKEND_KEY="${NUVIO_BACKEND_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzgxNTIxMzQ2LCJleHAiOjE5MzkyMDEzNDZ9.tmQaj682pwzehpqlgCDMnySOqiUvpgRbrE43T4VJpDI}"
-          add() { if [ -n "$2" ]; then echo "$1=$2" >> local.properties; fi; }
-          BACKEND="${NUVIO_BACKEND_URL%/}"
-          add NUVIO_SUPABASE_URL "$BACKEND"
-          add NUVIO_SUPABASE_ANON_KEY "$NUVIO_BACKEND_KEY"
-          case "$BACKEND" in
-            *api.nuvio.tv*) add AVATAR_PUBLIC_BASE_URL "$AVATAR_PUBLIC_BASE_URL" ;;
-            *)
-              add TV_LOGIN_WEB_BASE_URL "$BACKEND/tv-login"
-              add DEVICE_LOGIN_WEB_BASE_URL "$BACKEND/link"
-              add AVATAR_PUBLIC_BASE_URL "${AVATAR_PUBLIC_BASE_URL:-$BACKEND/storage/v1/object/public/avatars}"
-              ;;
-          esac
+          add() { if [ -n "$2" ]; then echo "$1=$2" >> keys.properties; fi; }
+          if [ -n "$NUVIO_BACKEND_URL" ]; then
+            BACKEND="${NUVIO_BACKEND_URL%/}"
+            add NUVIO_SUPABASE_URL "$BACKEND"
+            add NUVIO_SUPABASE_ANON_KEY "$NUVIO_BACKEND_KEY"
+            case "$BACKEND" in
+              *api.nuvio.tv*) ;;
+              *)
+                add TV_LOGIN_WEB_BASE_URL "$BACKEND/tv-login"
+                add DEVICE_LOGIN_WEB_BASE_URL "$BACKEND/link"
+                add AVATAR_PUBLIC_BASE_URL "$BACKEND/storage/v1/object/public/avatars"
+                ;;
+            esac
+          fi
           add TMDB_API_KEY "$TMDB_API_KEY"
+          add TRAKT_CLIENT_ID "$TRAKT_CLIENT_ID"
+          add TRAKT_CLIENT_SECRET "$TRAKT_CLIENT_SECRET"
           add SIMKL_CLIENT_ID "$SIMKL_CLIENT_ID"
+          add SIMKL_APP_NAME "$SIMKL_APP_NAME"
           add MDBLIST_CLIENT_ID "$MDBLIST_CLIENT_ID"
-          # Zorunlu 8 anahtar (secret yoksa yer tutucu)
-          add TRAKT_CLIENT_ID "${TRAKT_CLIENT_ID:-placeholder}"
-          add TRAKT_CLIENT_SECRET "${TRAKT_CLIENT_SECRET:-placeholder}"
-          add PREMIUMIZE_CLIENT_ID "${PREMIUMIZE_CLIENT_ID:-placeholder}"
-          add LASTFM_API_KEY "${LASTFM_API_KEY:-placeholder}"
-          add LASTFM_SECRET "${LASTFM_SECRET:-placeholder}"
-          add DEBUG_REPORT_DISCORD_WEBHOOK "${DEBUG_REPORT_DISCORD_WEBHOOK:-placeholder}"
-          add GOOGLE_DRIVE_CLIENT_ID "${GOOGLE_DRIVE_CLIENT_ID:-placeholder}"
-          add GOOGLE_DRIVE_CLIENT_SECRET "${GOOGLE_DRIVE_CLIENT_SECRET:-placeholder}"
-          cp local.properties local.dev.properties
+          add GOOGLE_DRIVE_CLIENT_ID "$GOOGLE_DRIVE_CLIENT_ID"
+          add GOOGLE_DRIVE_CLIENT_SECRET "$GOOGLE_DRIVE_CLIENT_SECRET"
+          add PREMIUMIZE_CLIENT_ID "$PREMIUMIZE_CLIENT_ID"
+          add IMDB_RATINGS_API_BASE_URL "$IMDB_RATINGS_API_BASE_URL"
+          add IMDB_TAPFRAME_API_BASE_URL "$IMDB_TAPFRAME_API_BASE_URL"
+          add INTRODB_API_URL "${INTRODB_API_URL:-https://api.introdb.app/}"
+          cp keys.properties local.properties
+          cp keys.properties local.dev.properties
+          rm keys.properties
           echo "Keys set:"; cut -d= -f1 local.properties
 
-      # İmza: DUB_* secret'ları varsa onlar, yoksa depodaki dub-addon/keystore/dub-release.jks.
-      # Her derlemede AYNI anahtar kullanılmalı; yoksa mevcut kurulumlar güncellenemez.
+      # Fork'un kendi anahtarı (fork kodunda keystore/livetv-fork.jks). Fork'un kendi derlemeleriyle
+      # aynı anahtar olduğu için mevcut kurulumlar bu sürümle güncellenebilir.
       - name: İmza
         if: steps.check.outputs.skip == 'false'
-        working-directory: nuvio
+        working-directory: src
         env:
-          DUB_KEYSTORE_BASE64: ${{ secrets.DUB_KEYSTORE_BASE64 }}
-          DUB_KEY_ALIAS: ${{ secrets.DUB_KEY_ALIAS }}
-          DUB_KEY_PASSWORD: ${{ secrets.DUB_KEY_PASSWORD }}
-          DUB_STORE_PASSWORD: ${{ secrets.DUB_STORE_PASSWORD }}
+          LIVETV_KEYSTORE_BASE64: ${{ secrets.LIVETV_KEYSTORE_BASE64 }}
         run: |
-          ks="${RUNNER_TEMP}/dub-release.jks"
-          if [ -n "$DUB_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DUB_KEYSTORE_BASE64" | base64 --decode > "$ks"
-            alias="${DUB_KEY_ALIAS}"; kpass="${DUB_KEY_PASSWORD}"; spass="${DUB_STORE_PASSWORD}"
+          if [ -n "$LIVETV_KEYSTORE_BASE64" ]; then
+            printf '%s' "$LIVETV_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/key.jks"
           else
-            cp ../fork/dub-addon/keystore/dub-release.jks "$ks"
-            alias="nuviodub"; kpass="nuviodub"; spass="nuviodub"
+            cp keystore/livetv-fork.jks "$RUNNER_TEMP/key.jks"
           fi
-          sed -i -E '/^[[:space:]]*NUVIO_RELEASE_[A-Z_]+[[:space:]]*=/d' local.properties
           {
-            echo "NUVIO_RELEASE_STORE_FILE=${ks}"
-            echo "NUVIO_RELEASE_KEY_ALIAS=${alias}"
-            echo "NUVIO_RELEASE_KEY_PASSWORD=${kpass}"
-            echo "NUVIO_RELEASE_STORE_PASSWORD=${spass}"
-          } >> local.properties
+            echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/key.jks"
+            echo "NUVIO_RELEASE_KEY_ALIAS=livetv"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=livetvfork"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=livetvfork"
+          } >> "$GITHUB_ENV"
 
       - name: Derle (full release APK)
         if: steps.check.outputs.skip == 'false'
-        working-directory: nuvio
-        # Fork'un güncelleyici testleri depo adını sabit beklediği için çalıştırılmaz (dub-addon/README.md).
-        run: ./gradlew :app:assembleFullRelease --stacktrace
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleFullRelease --stacktrace \
+            -PlivetvUpdateRepo=${{ github.repository }} \
+            -PlivetvVersionName=${{ steps.apply.outputs.version_name }} \
+            -PlivetvBuildNumber=${{ steps.apply.outputs.build_number }}
 
       - name: Release yayınla
         if: steps.check.outputs.skip == 'false'
-        working-directory: nuvio
+        working-directory: src
         env:
           TAG: v${{ steps.apply.outputs.version_name }}
-          VERSION_CODE: ${{ steps.apply.outputs.version_code }}
         run: |
           mapfile -t apks < <(find app/build/outputs/apk/full/release -maxdepth 1 -name '*.apk' | sort)
           (( ${#apks[@]} > 0 )) || { echo "::error::APK üretilmedi"; exit 1; }
           cat > notes.md <<NOTES
-          Türkçe dublaj + senkron eklentili Nuvio TV (NuvioTV-Fork tabanlı).
+          Nuvio-One ${{ steps.fork.outputs.ref }} + Türkçe dublaj (ses arama + senkron).
 
-          - Resmi Nuvio taban sürümü: \`${{ steps.upstream.outputs.official }}\`
-          - Fork sürümü: \`${{ steps.rev.outputs.upstream_version }}\`
-          - Fork ref: \`${{ steps.upstream.outputs.tag }}\` (commit \`${{ steps.check.outputs.up_sha }}\`)
-          - Eklenti sürümü: \`${{ steps.rev.outputs.rev }}\`
+          Fork commit: ${{ steps.check.outputs.fork_sha }}
+          Eklenti sürümü: ${{ steps.rev.outputs.rev }}
 
-          <!-- nuvio-fork-version-code: ${VERSION_CODE} -->
           <!-- dub-build-key: ${{ steps.check.outputs.key }} -->
           NOTES
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
