@@ -243,6 +243,18 @@ jobs:
             echo "NUVIO_RELEASE_STORE_PASSWORD=livetvfork"
           } >> "$GITHUB_ENV"
 
+      # ubuntu-latest imajında Android SDK'daki CMake 3.22.1 artık yok; fork'un yerel (native) derlemesi bunu ister.
+      - name: Android SDK - CMake 3.22.1
+        if: steps.check.outputs.skip == 'false'
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SM="$(command -v sdkmanager || true)"
+          [ -n "$SM" ] || SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SM" ] || { echo "::error::sdkmanager bulunamadı ($SM)"; exit 1; }
+          yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SM" --sdk_root="$SDK" "cmake;3.22.1"
+          test -x "$SDK/cmake/3.22.1/bin/cmake" && "$SDK/cmake/3.22.1/bin/cmake" --version | head -1
+
       - name: Derle (full release APK)
         if: steps.check.outputs.skip == 'false'
         working-directory: src
