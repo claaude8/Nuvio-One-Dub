@@ -162,6 +162,12 @@ jobs:
           IMDB_RATINGS_API_BASE_URL: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           IMDB_TAPFRAME_API_BASE_URL: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
           INTRODB_API_URL: ${{ secrets.INTRODB_API_URL }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ secrets.NUVIO_SUPABASE_FALLBACK_URL }}
+          PLAYBACK_REPORTS_BASE_URL: ${{ secrets.PLAYBACK_REPORTS_BASE_URL }}
+          TRAILER_API_URL: ${{ secrets.TRAILER_API_URL }}
+          AVATAR_PUBLIC_BASE_URL: ${{ secrets.AVATAR_PUBLIC_BASE_URL }}
+          SUPPORTERS_API_BASE_URL: ${{ secrets.SUPPORTERS_API_BASE_URL }}
+          SUPPORT_URL: ${{ secrets.SUPPORT_URL }}
         run: |
           : > keys.properties
           # QR ile giriş için backend şart. Secret yoksa resmi Nuvio sunucusu kullanılır
@@ -178,7 +184,6 @@ jobs:
               *)
                 add TV_LOGIN_WEB_BASE_URL "$BACKEND/tv-login"
                 add DEVICE_LOGIN_WEB_BASE_URL "$BACKEND/link"
-                add AVATAR_PUBLIC_BASE_URL "$BACKEND/storage/v1/object/public/avatars"
                 ;;
             esac
           fi
@@ -186,8 +191,6 @@ jobs:
           add SIMKL_CLIENT_ID "$SIMKL_CLIENT_ID"
           add SIMKL_APP_NAME "$SIMKL_APP_NAME"
           add MDBLIST_CLIENT_ID "$MDBLIST_CLIENT_ID"
-          add IMDB_RATINGS_API_BASE_URL "$IMDB_RATINGS_API_BASE_URL"
-          add IMDB_TAPFRAME_API_BASE_URL "$IMDB_TAPFRAME_API_BASE_URL"
           add INTRODB_API_URL "${INTRODB_API_URL:-https://api.introdb.app/}"
           # Release derlemesi bu 8 anahtarı ZORUNLU tutabiliyor; secret yoksa yer tutucu yazılır
           # (derleme geçer, ilgili entegrasyon çalışmaz). Gerçek değer için aynı isimde secret ekleyin.
@@ -199,6 +202,22 @@ jobs:
           add LASTFM_API_KEY "${LASTFM_API_KEY:-placeholder}"
           add LASTFM_SECRET "${LASTFM_SECRET:-placeholder}"
           add DEBUG_REPORT_DISCORD_WEBHOOK "${DEBUG_REPORT_DISCORD_WEBHOOK:-placeholder}"
+          # Fork 1.2.0-beta.5.7 ve sonrası release derlemesinde bu anahtarları da ZORUNLU tutuyor.
+          # Secret yoksa yer tutucu yazılır (derleme geçer, ilgili entegrasyon çalışmaz).
+          PH="https://placeholder.invalid"
+          # Herkese açık (gizli olmayan) varsayılanlar; istersen aynı isimde secret ekleyip geçersiz kılabilirsin.
+          [ -n "${BACKEND:-}" ] || BACKEND="https://api.nuvio.tv"
+          add NUVIO_SUPABASE_FALLBACK_URL "${NUVIO_SUPABASE_FALLBACK_URL:-$BACKEND}"
+          add AVATAR_PUBLIC_BASE_URL      "${AVATAR_PUBLIC_BASE_URL:-$BACKEND/storage/v1/object/public/avatars}"
+          add SUPPORTERS_API_BASE_URL     "${SUPPORTERS_API_BASE_URL:-https://nuvio.tv/}"
+          add SUPPORT_URL                 "${SUPPORT_URL:-https://nuvio.tv/support}"
+          # Aşağıdakiler için gerçek/herkese açık değer bilinmiyor: yer tutucu (entegrasyon çalışmaz)
+          add PLAYBACK_REPORTS_BASE_URL   "${PLAYBACK_REPORTS_BASE_URL:-$PH}"
+          add TRAILER_API_URL             "${TRAILER_API_URL:-$PH}"
+          add IMDB_RATINGS_API_BASE_URL   "${IMDB_RATINGS_API_BASE_URL:-$PH}"
+          add IMDB_TAPFRAME_API_BASE_URL  "${IMDB_TAPFRAME_API_BASE_URL:-$PH}"
+          add DOVI_NATIVE_ENABLED         "false"
+          add DOVI_EXTRACTOR_HOOK_READY   "false"
           cp keys.properties local.properties
           cp keys.properties local.dev.properties
           rm keys.properties
